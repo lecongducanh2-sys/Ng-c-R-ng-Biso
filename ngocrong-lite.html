@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<title>Ngọc Rồng Lite - Demo</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  html,body { height:100%; margin:0; background:#0b1020; color:#fff; font-family:Segoe UI,Roboto,Arial; }
+  #game { display:block; margin:10px auto; background:#071022; border:6px solid #0b2b3a; box-shadow:0 10px 30px rgba(0,0,0,.6); }
+  .hud { width:900px; margin: 0 auto; display:flex; justify-content:space-between; align-items:center; padding:6px 8px; color:#cfeaff; }
+  .hud .box { background:rgba(255,255,255,0.03); padding:6px 10px; border-radius:8px; font-size:14px; }
+  .progress { height:8px; background:#123; border-radius:6px; overflow:hidden; margin-top:4px; }
+  .progress > i { display:block; height:100%; background:linear-gradient(90deg,#ffb86b,#ff6b6b); width:50%; }
+  .center { text-align:center; color:#8fbcd4; font-size:13px; }
+  .controls { width:900px; margin:6px auto; color:#9fb6c8; font-size:13px; text-align:center; }
+</style>
+</head>
+<body>
+  <div class="hud">
+    <div class="box" id="playerInfo">HP: <span id="hp">100</span>/<span id="maxHp">100</span> • Level: <span id="lvl">1</span></div>
+    <div class="center">Ngọc Rồng Lite — Di chuyển: W/A/S/D hoặc ←↑→↓ • Tấn công: J • Skill: K</div>
+    <div class="box">EXP: <span id="exp">0</span>/<span id="expToNext">100</span></div>
+  </div>
+
+  <canvas id="game" width="900" height="500"></canvas>
+
+  <div class="controls">Mục tiêu: tiêu diệt quái, lên level, nâng skill. Thêm sprite/âm thanh để cải thiện.</div>
+
+<script>
+/* ---------- Ngọc Rồng Lite - Single-file demo ---------- */
+/* Controls: WASD or arrows to move, J to attack, K to skill */
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const W = canvas.width, H = canvas.height;
+
+let keys = {};
+window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+// Player
+const player = {
+  x: W/2, y: H/2, size:28,
+  speed: 2.6,
+  hp: 100, maxHp: 100,
+  atk: 18,
+  level: 1,
+  exp: 0,
+  expToNext: 100,
+  attackCooldown: 0,
+  skillCooldown: 0
+};
+
+// Enemies
+let enemies = [];
+let spawnTimer = 0;
+
+function spawnEnemy() {
+  // spawn at random edge
+  const edge = Math.floor(Math.random()*4);
+  let x = Math.random()*W, y = Math.random()*H;
+  if(edge===0) x = -30;
+  if(edge===1) x = W+30;
+  if(edge===2) y = -30;
+  if(edge===3) y = H+30;
+  const lvl = Math.min(1 + Math.floor(player.level/2) + Math.floor(Math.random()*2), player.level+2);
+  enemies.push({
+    x, y,
+    size: 22 + Math.random()*10,
+    hp: 30 + lvl*15,
+    maxHp: 30 + lvl*15,
+    speed: 0.6 + Math.random()*0.9 + lvl*0.05,
+    atk: 6 + lvl*4,
+    lvl
+  });
+}
+
+// Utils
+function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+
+// Game loop
+let last = performance.now();
+function update(now) {
+  const dt = Math.min(40, now - last) / 16.666; // normalized delta ~60fps
+  last = now;
+
+  // movement
+  let dx=0, dy=0;
+  if(keys['w']||keys['arrowup']) dy -= 1;
+  if(keys['s']||keys['arrowdown']) dy += 1;
+  if(keys['a']||keys['arrowleft']) dx -= 1;
+  if(keys['d']||keys['arrowright']) dx += 1;
+  if(dx!==0 || dy!==0){
+    const len = Math.hypot(dx,dy) || 1;
+    player.x += (dx/len) * player.speed * dt;
+    player.y += (dy/len) * player.speed * dt;
+    player.x = clamp(player.x, 16, W-16);
+    player.y = clamp(player.y, 16, H-16);
+  }
+
+  // attack
+  if(player.attackCooldown > 0) player.attackCooldown -= dt;
+  if(player.skillCooldown > 0) player.skillCooldown -= dt;
+
+  if((keys['j'] || keys[' ']) && player.attackCooldown <= 0){
+    // melee: damage nearby enemies
+    player.attackCooldown = 12; // frames
+    for(let e of enemies){
+      const d = Math.hypot(e.x - player.x, e.y - player.y);
+      if(d < 60){
+        const damage = player.atk + Math.floor(Math.random()*6) - e.lvl;
+        e.hp -= Math.max(1, damage);
+        // small knockback
+        const ang = Math.atan2(e.y - player.y, e.x - player.x);
+        e.x += Math.cos(ang)*6;
+        e.y += Math.sin(ang)*6;
+      }
+    }
+  }
+
+  // skill: energy blast (range damage)
+  if(keys['k'] && player.skillCooldown <= 0){
+    player.skillCooldown = 200; // frames
+    // skill deals damage to all enemies in cone / or area
+    for(let e of enemies){
+      const d = Math.hypot(e.x - player.x, e.y - player.y);
+      if(d < 220){
+        const damage = player.atk*2 + Math.floor(Math.random()*20);
+        e.hp -= damage;
+      }
+    }
+  }
+
+  // enemies update + simple AI
+  for(let e of enemies){
+    const vx = player.x - e.x;
+    const vy = player.y - e.y;
+    const L = Math.hypot(vx,vy) || 1;
+    e.x += (vx/L) * e.speed * dt;
+    e.y += (vy/L) * e.speed * dt;
+    // collide with player
+    if(Math.hypot(e.x-player.x, e.y-player.y) < (e.size/2 + player.size/2)+4){
+      // enemy attacks with simple cooldown per frame
+      if(Math.random() < 0.015*dt){
+        player.hp -= e.atk;
+        // small pushback
+        const ang = Math.atan2(player.y - e.y, player.x - e.x);
+        player.x += Math.cos(ang)*10;
+        player.y += Math.sin(ang)*10;
+      }
+    }
+  }
+
+  // remove dead enemies & give exp
+  for(let i=enemies.length-1;i>=0;i--){
+    if(enemies[i].hp <= 0){
+      const expGain = 20 + enemies[i].lvl*12;
+      gainExp(expGain);
+      // drop gold or items (simple)
+      enemies.splice(i,1);
+    }
+  }
+
+  // spawn logic
+  spawnTimer += dt;
+  if(spawnTimer > 40){ // ~ every 40 frames
+    spawnTimer = 0;
+    if(enemies.length < 8) spawnEnemy();
+  }
+
+  // player death check
+  if(player.hp <= 0){
+    // respawn with penalty
+    player.hp = Math.floor(player.maxHp/2);
+    player.x = W/2; player.y = H/2;
+    player.exp = Math.max(0, player.exp - Math.floor(player.expToNext*0.2));
+    // clear enemies
+    enemies = [];
+  }
+
+  render();
+  requestAnimationFrame(update);
+}
+
+function gainExp(n){
+  player.exp += n;
+  while(player.exp >= player.expToNext){
+    player.exp -= player.expToNext;
+    levelUp();
+  }
+  updateHUD();
+}
+
+function levelUp(){
+  player.level++;
+  player.maxHp += 12;
+  player.hp = player.maxHp;
+  player.atk = Math.round(player.atk * 1.12) + 2;
+  player.expToNext = Math.round(player.expToNext * 1.35);
+  // small reward: faster movement
+  player.speed += 0.08;
+  // spawn a burst of enemies as challenge
+  for(let i=0;i<3;i++) spawnEnemy();
+}
+
+function updateHUD(){
+  document.getElementById('hp').innerText = Math.max(0, Math.floor(player.hp));
+  document.getElementById('maxHp').innerText = Math.floor(player.maxHp);
+  document.getElementById('lvl').innerText = player.level;
+  document.getElementById('exp').innerText = Math.floor(player.exp);
+  document.getElementById('expToNext').innerText = player.expToNext;
+}
+
+// Render
+function render(){
+  // background
+  ctx.fillStyle = '#081226';
+  ctx.fillRect(0,0,W,H);
+
+  // simple parallax stars/ground
+  for(let i=0;i<40;i++){
+    ctx.fillStyle = `rgba(90,140,170,0.03)`;
+    ctx.fillRect((i*37 + (last/30)%1000)%W, H-60 + Math.sin((i+last/200)/6)*6, 160, 60);
+  }
+
+  // draw enemies
+  for(let e of enemies){
+    // shadow
+    ctx.beginPath();
+    ctx.ellipse(e.x, e.y + e.size*0.65, e.size*0.6, e.size*0.28, 0, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fill();
+
+    // body (circle)
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.size/2, 0, Math.PI*2);
+    ctx.fillStyle = '#d95e5e';
+    ctx.fill();
+    // face / eye
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(e.x - 6, e.y - 6, 4, 4);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(e.x - 5, e.y - 5, 2, 2);
+
+    // hp bar
+    const barW = e.size + 8;
+    ctx.fillStyle = '#333';
+    ctx.fillRect(e.x - barW/2, e.y - e.size/2 - 12, barW, 6);
+    ctx.fillStyle = '#ff6b6b';
+    ctx.fillRect(e.x - barW/2, e.y - e.size/2 - 12, barW * (e.hp/e.maxHp), 6);
+    // level
+    ctx.fillStyle = '#fff';
+    ctx.font = '12px Arial';
+    ctx.fillText('Lv'+e.lvl, e.x - 12, e.y - e.size/2 - 16);
+  }
+
+  // player shadow
+  ctx.beginPath();
+  ctx.ellipse(player.x, player.y + player.size*0.6, player.size*0.8, player.size*0.32, 0, 0, Math.PI*2);
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.fill();
+
+  // player body (simple)
+  ctx.beginPath();
+  ctx.arc(player.x, player.y, player.size/2, 0, Math.PI*2);
+  ctx.fillStyle = '#55a3ff';
+  ctx.fill();
+
+  // player's hair/helmet
+  ctx.beginPath();
+  ctx.moveTo(player.x - 10, player.y - 10);
+  ctx.quadraticCurveTo(player.x, player.y - 20, player.x + 10, player.y - 10);
+  ctx.fillStyle = '#ffd86b';
+  ctx.fill();
+
+  // hp bar
+  ctx.fillStyle = '#222';
+  ctx.fillRect(14, H - 36, 220, 12);
+  ctx.fillStyle = '#4ee49a';
+  ctx.fillRect(14, H - 36, 220 * (player.hp / player.maxHp), 12);
+  ctx.strokeStyle = '#062b1f';
+  ctx.strokeRect(14, H - 36, 220, 12);
+
+  // small overlay: attack cooldown bar & skill cd
+  // attack cd
+  const atkCd = clamp(player.attackCooldown/12, 0, 1);
+  ctx.fillStyle = '#333';
+  ctx.fillRect(14, H - 18, 120, 10);
+  ctx.fillStyle = '#ffcc88';
+  ctx.fillRect(14, H - 18, 120 * (1 - atkCd), 10);
+  ctx.strokeStyle = '#000';
+  ctx.strokeRect(14, H - 18, 120, 10);
+  ctx.fillStyle = '#fff';
+  ctx.font = '12px Arial';
+  ctx.fillText('Attack', 18, H - 9);
+
+  // skill cd
+  const sklCd = clamp(player.skillCooldown/200, 0, 1);
+  ctx.fillStyle = '#333';
+  ctx.fillRect(150, H - 18, 120, 10);
+  ctx.fillStyle = '#88d6ff';
+  ctx.fillRect(150, H - 18, 120 * (1 - sklCd), 10);
+  ctx.strokeStyle = '#000';
+  ctx.strokeRect(150, H - 18, 120, 10);
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Skill', 154, H - 9);
+
+  // minimap-like enemy count
+  ctx.fillStyle = '#fff';
+  ctx.font = '13px Arial';
+  ctx.fillText('Enemies: ' + enemies.length, W - 110, 22);
+
+  updateHUD();
+}
+
+// initial spawn
+for(let i=0;i<3;i++) spawnEnemy();
+
+requestAnimationFrame(update);
+
+</script>
+</body>
+</html>
